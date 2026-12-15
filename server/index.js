@@ -359,12 +359,44 @@ function saleItemPrice(item, product) {
 // all still matches -- created_at was backfilled onto this project's sales
 // collection after some rows already existed, so treating "missing" as "no
 // bound applies to this legacy row" avoids silently excluding it.
-function buildCreatedAtRangeFilter(from, to) {
+//
+// includeMissing: false drops that allowance and gives a plain range the
+// database can walk by its created_at index. The "or created_at is empty"
+// clauses made it do roughly 2.6x the work per page on the production server,
+// where no sale lacks a created_at (0 of 43,416 on 2026-12-15) and every code
+// path that creates one sets it.
+function buildCreatedAtRangeFilter(from, to, { includeMissing = true } = {}) {
   const parts = []
-  if (from) parts.push(pb.filter('(created_at >= {:from} || created_at = "")', { from: toPocketBaseDate(from) }))
-  if (to) parts.push(pb.filter('(created_at <= {:to} || created_at = "")', { to: toPocketBaseDate(to) }))
+  if (from) {
+    parts.push(includeMissing
+      ? pb.filter('(created_at >= {:from} || created_at = "")', { from: toPocketBaseDate(from) })
+      : pb.filter('created_at >= {:from}', { from: toPocketBaseDate(from) }))
+  }
+  if (to) {
+    parts.push(includeMissing
+      ? pb.filter('(created_at <= {:to} || created_at = "")', { to: toPocketBaseDate(to) })
+      : pb.filter('created_at <= {:to}', { to: toPocketBaseDate(to) }))
+  }
   return parts.join(' && ')
 }
+
+// The only fields receiptRecordFromSale reads. Without this list every line
+// item came back with its whole product record (23 fields, including cost and
+// margin) and every sale with the whole cashier record: about 3 to 4 times the
+// bytes that cross the store's internet link, and that link is the slow part.
+// Keep in step with receiptRecordFromSale / saleItemQuantity / saleItemPrice
+// (tests/receipt-fields.test.js fails if they drift apart).
+const RECEIPT_SALE_FIELDS = [
+  'id', 'transaction_no', 'created_at', 'created', 'cashier_id', 'total_amount', 'status',
+  'payment_method', 'ref_number', 'customer_name',
+  'expand.cashier_id.name', 'expand.cashier_id.email',
+].join(',')
+const RECEIPT_ITEM_FIELDS = [
+  'id', 'sale_id', 'product_id', 'barcode', 'matching_unit_barcode', 'base_quantity_sold',
+  'quantity_sold', 'price_at_sale',
+  'expand.product_id.name', 'expand.product_id.barcode', 'expand.product_id.category',
+  'expand.product_id.category_name', 'expand.product_id.price',
+].join(',')
 
 // Batches an id-based OR-filter fetch into chunks small enough to stay well
 // under PocketBase's filter-length limit, instead of joining every id into
@@ -386,7 +418,7 @@ function buildCreatedAtRangeFilter(from, to) {
 // naive "PocketBase's default max header/URL size is ~8KB" assumption would
 // suggest (likely the Tailscale Funnel reverse proxy in front of it, not
 // PocketBase itself). 80 leaves real margin under the confirmed-working 100.
-async function fetchByIdChunks(collectionName, idField, ids, { expand, sort, concurrency = 12, chunkSize = 80 } = {}) {
+async function fetchByIdChunks(collectionName, idField, ids, { expand, sort, fields, concurrency = 12, chunkSize = 80 } = {}) {
   if (!ids.length) return []
   const chunks = []
   for (let i = 0; i < ids.length; i += chunkSize) chunks.push(ids.slice(i, i + chunkSize))
@@ -396,7 +428,7 @@ async function fetchByIdChunks(collectionName, idField, ids, { expand, sort, con
     const batch = chunks.slice(i, i + concurrency)
     const batchResults = await Promise.all(batch.map((chunk) => {
       const filter = chunk.map((id) => pb.filter(`${idField} = {:id}`, { id })).join(' || ')
-      return collection.getFullList({ filter, ...(expand ? { expand } : {}), ...(sort ? { sort } : {}) })
+      return collection.getFullList({ filter, ...(expand ? { expand } : {}), ...(sort ? { sort } : {}), ...(fields ? { fields } : {}) })
     }))
     for (const items of batchResults) results.push(...items)
   }
@@ -1397,11 +1429,13 @@ app.get('/api/receipts', asyncRoute(async (req, res) => {
   const receiptsDateFilter = buildCreatedAtRangeFilter(
     fromTime === null ? null : new Date(fromTime),
     toTime === null ? null : new Date(toTime),
+    { includeMissing: false },
   )
 
   const sales = await (await pbCollection('sales')).getFullList({
     sort: '-created_at,-created',
     expand: 'cashier_id',
+    fields: RECEIPT_SALE_FIELDS,
     perPage: 500,
     ...(receiptsDateFilter ? { filter: receiptsDateFilter } : {}),
   })
@@ -1410,7 +1444,7 @@ app.get('/api/receipts', asyncRoute(async (req, res) => {
   // enough date range here hits the identical filter-length failure that
   // broke /api/dashboard).
   const itemsBySaleId = groupSaleItemsBySaleId(
-    await fetchByIdChunks('sale_items', 'sale_id', sales.map((sale) => sale.id), { expand: 'product_id', sort: 'created' }),
+    await fetchByIdChunks('sale_items', 'sale_id', sales.map((sale) => sale.id), { expand: 'product_id', sort: 'created', fields: RECEIPT_ITEM_FIELDS }),
   )
 
   const records = sales.map((sale) => receiptRecordFromSale(sale, itemsBySaleId.get(sale.id) || []))
@@ -2565,6 +2599,8 @@ app.use((error, _req, res, next) => {
 
 export {
   app,
+  RECEIPT_ITEM_FIELDS,
+  RECEIPT_SALE_FIELDS,
   buildCreatedAtRangeFilter,
   buildSalesMetrics,
   dateKey,
@@ -2576,6 +2612,7 @@ export {
   matchProductBarcodeOwner,
   phDateParts,
   phDateStringToUtcMillis,
+  receiptRecordFromSale,
   refundedUnitsBySaleAndProduct,
   weekKey,
   weekStart,
