@@ -13,7 +13,8 @@ import GCashPayments from './GCashPayments'
 import { sortTransactionRecords } from '../utils/transactionLogUtils'
 import { localDateKey } from '../utils/localDate'
 import { resolveReceiptCategories, summarizeSalesByProduct, summarizeByCategory } from '../utils/receiptSalesUtils'
-import { buildSummaryReportHtml, printHtmlDocument, reportRangeLabel } from '../utils/summaryReport'
+import { buildSummaryReportHtml, printHtmlDocument, reportFilename, reportRangeLabel } from '../utils/summaryReport'
+import { buildSummaryReportPdf, savePdfFile } from '../utils/summaryReportPdf'
 import { DATE_RANGE_OPTIONS, resolveDateRange as filterDates } from '../utils/dateRanges'
 import { FOCUS_REFRESH_MIN_AGE_MS, shouldRefreshNow } from '../utils/refreshPolicy'
 
@@ -372,21 +373,45 @@ export default function TransactionLogs() {
     }
   }
 
+  // What the printed page and the saved PDF both say, so they can never differ.
+  function summaryReportInput() {
+    const range = filterDates(dateRange, customFrom, customTo)
+    return {
+      kind: subTab,
+      rows: subTab === 'products' ? productSummary : categorySummary,
+      storeName: STORE_NAME,
+      storeAddress: STORE_ADDRESS_LINES,
+      rangeLabel: reportRangeLabel(range),
+      // The period has its own line on the report.
+      filters: filterChips.map((chip) => chip.label).filter((label) => !label.startsWith('Date:')),
+      salesCount: settledReceipts.length,
+      salesTotal: totalAmount,
+      range,
+    }
+  }
+
   function handlePrintSummary() {
     try {
-      printHtmlDocument(buildSummaryReportHtml({
-        kind: subTab,
-        rows: subTab === 'products' ? productSummary : categorySummary,
-        storeName: STORE_NAME,
-        storeAddress: STORE_ADDRESS_LINES,
-        rangeLabel: reportRangeLabel(filterDates(dateRange, customFrom, customTo)),
-        // The period has its own line on the report.
-        filters: filterChips.map((chip) => chip.label).filter((label) => !label.startsWith('Date:')),
-        salesCount: settledReceipts.length,
-        salesTotal: totalAmount,
-      }))
+      printHtmlDocument(buildSummaryReportHtml(summaryReportInput()))
     } catch (err) {
       setToast(err.message || 'Unable to print the summary.')
+      window.setTimeout(() => setToast(''), 3200)
+    }
+  }
+
+  async function handleSaveSummaryPdf() {
+    try {
+      const input = summaryReportInput()
+      const result = await savePdfFile(
+        reportFilename({ kind: input.kind, fromDate: input.range.fromDate, toDate: input.range.toDate }),
+        buildSummaryReportPdf(input),
+      )
+      // Closing the desktop Save window without choosing a place is not an error.
+      if (!result.saved) return
+      setToast(result.method === 'file' ? `PDF saved to ${result.path}.` : `PDF downloaded: ${result.path}.`)
+      window.setTimeout(() => setToast(''), 3200)
+    } catch (err) {
+      setToast((typeof err === 'string' ? err : err.message) || 'Unable to save the PDF.')
       window.setTimeout(() => setToast(''), 3200)
     }
   }
@@ -514,9 +539,14 @@ export default function TransactionLogs() {
       ) : ['products', 'categories'].includes(subTab) ? (
         <div className="card">
           <div className="panel-head"><div><h3>{subTab === 'products' ? 'Product' : 'Category'} Sales Summary</h3><span className="sub">Quantity and revenue for {reportRangeLabel(filterDates(dateRange, customFrom, customTo))}, from the current transaction filters.</span></div>
-            <button type="button" className="btn btn-primary" onClick={handlePrintSummary} disabled={productSummary.length === 0}>
-              <IconPrint size={16} /> Print
-            </button>
+            <div className="row-actions">
+              <button type="button" className="btn btn-outline" onClick={handleSaveSummaryPdf} disabled={productSummary.length === 0}>
+                <IconDownload size={16} /> Save PDF
+              </button>
+              <button type="button" className="btn btn-primary" onClick={handlePrintSummary} disabled={productSummary.length === 0}>
+                <IconPrint size={16} /> Print
+              </button>
+            </div>
           </div>
           <div className="table-wrap"><table className="data"><thead><tr>{subTab === 'products' && <th>Product</th>}<th>Category</th><th>Quantity Sold</th><th>Revenue</th></tr></thead><tbody>
             {(subTab === 'products' ? productSummary : categorySummary).map((row) => <tr key={`${row.category}-${row.product || ''}`}>{subTab === 'products' && <td>{row.product}</td>}<td>{row.category}</td><td>{row.quantity}</td><td>{peso(row.revenue)}</td></tr>)}

@@ -17,11 +17,11 @@ function escapeHtml(value) {
   }[char]))
 }
 
-function money(value) {
+export function money(value) {
   return `₱${(Number(value) || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 }
 
-function count(value) {
+export function count(value) {
   return (Number(value) || 0).toLocaleString('en-PH', { maximumFractionDigits: 3 })
 }
 
@@ -39,17 +39,17 @@ export function reportRangeLabel({ fromDate = '', toDate = '' } = {}) {
   return 'All dates'
 }
 
-function sumOf(rows, field) {
+export function sumOf(rows, field) {
   return rows.reduce((sum, row) => sum + (Number(row[field]) || 0), 0)
 }
 
-function share(part, whole) {
+export function share(part, whole) {
   return whole > 0 ? `${((part / whole) * 100).toFixed(1)}%` : '-'
 }
 
 // Product rows under their category, biggest category first. The rows keep the
 // order they arrive in (biggest seller first) inside each category.
-function groupByCategory(rows) {
+export function groupByCategory(rows) {
   const groups = new Map()
   for (const row of rows) {
     if (!groups.has(row.category)) groups.set(row.category, [])
@@ -71,6 +71,26 @@ ${group.items.map((row, index) => `<tr><td class="rank">${index + 1}</td><td>${e
 
 function categoryTable(rows, totalRevenue) {
   return `<tbody>${rows.map((row, index) => `<tr><td class="rank">${index + 1}</td><td>${escapeHtml(row.category)}</td><td class="num">${count(row.quantity)}</td><td class="num">${money(row.revenue)}</td><td class="num">${share(row.revenue, totalRevenue)}</td></tr>`).join('')}</tbody>`
+}
+
+// What the report says about its figures, shared by the printed page and the PDF.
+export function reportNotes(filters = []) {
+  const notes = [
+    'Voided sales are not included. Revenue is quantity times price, before discounts and refunds, so the TOTAL line can differ from the Sales total at the top. Quantity counts units as sold: one case or ream counts as 1, the same as one piece.',
+  ]
+  if (filters.some((filter) => /^(Product|Category):/.test(filter))) {
+    notes.push('A product or category filter selects whole receipts, so other items bought on those receipts are listed too.')
+  }
+  return notes
+}
+
+// File name for a saved report, e.g. Product-Sales-Summary_2026-12-01_to_2026-12-15.pdf
+export function reportFilename({ kind = 'products', fromDate = '', toDate = '' } = {}) {
+  const title = kind === 'products' ? 'Product-Sales-Summary' : 'Category-Sales-Summary'
+  const period = fromDate && toDate
+    ? (fromDate === toDate ? fromDate : `${fromDate}_to_${toDate}`)
+    : (fromDate ? `from_${fromDate}` : (toDate ? `up_to_${toDate}` : 'all-dates'))
+  return `${title}_${period.replace(/[^A-Za-z0-9_-]/g, '-')}.pdf`
 }
 
 export function buildSummaryReportHtml({
@@ -142,8 +162,7 @@ ${filters.length ? `<p><strong>Filters:</strong> ${filters.map(escapeHtml).join(
 ${byProduct ? productTable(rows, totalRevenue) : categoryTable(rows, totalRevenue)}
 <tbody><tr class="total"><td></td><td>TOTAL</td><td class="num">${count(totalQuantity)}</td><td class="num">${money(totalRevenue)}</td>${byProduct ? '' : `<td class="num">${share(totalRevenue, totalRevenue)}</td>`}</tr></tbody>
 </table>
-<p class="note">Voided sales are not included. Revenue is quantity times price, before discounts and refunds, so the TOTAL line can differ from the Sales total at the top. Quantity counts units as sold: one case or ream counts as 1, the same as one piece.</p>
-${filters.some((filter) => /^(Product|Category):/.test(filter)) ? '<p class="note">A product or category filter selects whole receipts, so other items bought on those receipts are listed too.</p>' : ''}
+${reportNotes(filters).map((note) => `<p class="note">${escapeHtml(note)}</p>`).join('\n')}
 </body>
 </html>`
 }
