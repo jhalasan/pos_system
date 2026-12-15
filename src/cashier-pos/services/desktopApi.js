@@ -26,7 +26,7 @@ import {
 } from '../../utils/pocketbaseRateLimit'
 import { isDeveloperApprovalBarcode } from '../../utils/developerMode'
 import { forceRetryNow } from '../../utils/pendingQueueRetry'
-import { groupSaleItemsBySaleId } from '../../utils/saleItemGrouping'
+import { fetchSaleItemsForSales } from '../utils/saleItemsForSales'
 import { startOfLocalDay, endOfLocalDay } from '../utils/historyDateRange'
 import { buildSalesHistoryFilter } from '../utils/salesHistoryFilter'
 import { findApprovalHashMatch } from '../../utils/managerApprovalHash'
@@ -247,42 +247,22 @@ async function cloudSalesHistory({ cashierId, fromISO, toISO } = {}) {
 
   if (sales.length === 0) return []
 
-  // One bulk fetch grouped in memory, instead of one request per sale (even
-  // bounded-concurrency, that was still N requests for N sales — reliably
-  // exceeding PocketHost's per-IP concurrent-request cap on a busy day and
-  // silently dropping line items on the overflowed requests). Mirrors the
-  // same fix already shipped on the admin side (see
-  // admin-page/services/desktopApi.js's fetchReceiptRecords).
-  //
-  // Also bounded by the same date range as the sales above -- previously
-  // unfiltered, this pulled EVERY sale_item ever recorded, store-wide, on
-  // every history open, and only got slower as the shop's history grew. A
-  // sale_item's own `created` timestamp could in theory differ from its
-  // parent sale's `created_at` by a moment right at a day boundary, but both
-  // are written in the same request/transaction, so this is a same-second
-  // event in practice; this list is display-only and does not feed any
-  // accounting figure (unlike getShiftLedgerTotals), so a hypothetical miss
-  // here has no financial impact.
-  const allItemsFetchFailed = { failed: false }
-  const { filter: itemsRawFilter, params: itemsParams } = buildSalesHistoryFilter({ fromISO, toISO, dateField: 'created' })
-  const allSaleItems = await activeRuntime.pb.collection('sale_items').getFullList({
-    filter: itemsRawFilter ? activeRuntime.pb.filter(itemsRawFilter, itemsParams) : '',
-    sort: 'created',
-    expand: 'product_id',
-    requestKey: null,
-  }).catch(() => {
-    allItemsFetchFailed.failed = true
-    return []
-  })
-  const itemsBySaleId = groupSaleItemsBySaleId(allSaleItems)
+  // Items are fetched by the ids of the sales above, in a few chunked
+  // requests, instead of one request per sale (that N+1 pattern silently
+  // dropped lines when requests overflowed a concurrency cap). They used to be
+  // fetched by the item's own upload-time day window, which misses the items
+  // of any sale uploaded on a different day than it is stamped -- after
+  // midnight, or from a terminal with a wrong clock -- and printed a blank
+  // receipt; see utils/saleItemsForSales.js.
+  const { itemsBySaleId, failed: allItemsFetchFailed } = await fetchSaleItemsForSales(activeRuntime.pb, sales)
 
   return sales.map((sale) => {
     const items = itemsBySaleId.get(sale.id)
-    // A sale that genuinely has zero items looks identical to "the bulk
-    // fetch failed" unless the fetch's own outcome is tracked separately —
-    // only treat this as a failure if the whole fetch errored, not just
-    // because this particular sale had no matching group.
-    const itemsFetchFailed = allItemsFetchFailed.failed
+    // A real sale always has at least one line, so "no lines" means they were
+    // not readable yet (the sale row is written just before its items) or the
+    // fetch failed. Either way do not let it into the permanent receipt cache,
+    // or one unlucky load would freeze a blank receipt for good.
+    const itemsFetchFailed = allItemsFetchFailed || !items?.length
     return {
       sale: toCashierCloudSale(sale, (items || []).map(cloudSaleItemToLocal)),
       itemsFetchFailed,
