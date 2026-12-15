@@ -8,6 +8,9 @@ import { useApi } from '../hooks/useApi'
 import { exportCsv } from '../utils/exportCsv'
 import { localDateKey } from '../utils/localDate'
 import { exportLocationKeys, getExportLocation } from '../utils/exportSettings'
+import ReportActions from '../components/ReportActions'
+import { activityLogReport } from '../utils/reportBuilders'
+import { reportFilenameFor } from '../utils/reportEngine'
 
 const actionBadge = {
   Login: 'badge-info',
@@ -256,6 +259,19 @@ export default function ActivityLogs() {
         <button className="btn btn-outline" onClick={() => setExportOpen(true)}>
           <IconDownload size={16} /> Export Logs
         </button>
+        <ReportActions
+          disabled={filtered.length === 0}
+          filename={() => reportFilenameFor('Activity-Log', { fromDate: selectedRange.start ? localDateKey(selectedRange.start) : '', toDate: selectedRange.end ? localDateKey(selectedRange.end) : '' })}
+          buildReport={() => activityLogReport({
+            logs: filtered.map((log) => ({ time: log.time, user: log.user, userType: log.userType, action: actionLabel(log.action), detail: log.detail })),
+            rangeLabel: dateRange === 'Custom' ? `${customFrom || 'start'} to ${customTo || 'today'}` : dateRange,
+            filters: [
+              userType !== 'All' && `User type: ${userType}`,
+              action !== 'All' && `Action: ${action}`,
+              query.trim() && `Search: ${query.trim()}`,
+            ].filter(Boolean),
+          })}
+        />
       </PageHeader>
       {exportStatus && <div className="export-status">{exportStatus}</div>}
 

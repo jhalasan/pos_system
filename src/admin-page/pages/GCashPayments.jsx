@@ -8,6 +8,10 @@ import { useApi } from '../hooks/useApi'
 import { exportCsv } from '../utils/exportCsv'
 import { exportLocationKeys, getExportLocation } from '../utils/exportSettings'
 import { localDateKey } from '../utils/localDate'
+import ReportActions from '../components/ReportActions'
+import { gcashReport } from '../utils/reportBuilders'
+import { reportFilenameFor } from '../utils/reportEngine'
+import { reportRangeLabel } from '../utils/summaryReport'
 
 const PAGE_SIZE = 10
 
@@ -69,7 +73,7 @@ function gcashPaymentFromReceipt(receipt) {
   }
 }
 
-export default function GCashPayments({ embedded = false, sourceReceipts = null, periodLabel = '' }) {
+export default function GCashPayments({ embedded = false, sourceReceipts = null, periodLabel = '', periodRange = null }) {
   const apiResult = useApi(api.gcashPayments, [])
   const payments = sourceReceipts
     ? sourceReceipts.map(gcashPaymentFromReceipt).filter(Boolean)
@@ -138,6 +142,26 @@ export default function GCashPayments({ embedded = false, sourceReceipts = null,
     return () => window.cancelAnimationFrame(frame)
   }, [cashierName, customFrom, customTo, dateRange, query, status, type])
 
+  // What the printed sheet and the PDF are built from: exactly what is listed.
+  const reportPeriod = embedded && periodRange ? periodRange : filterDates(dateRange, customFrom, customTo)
+  const reportFilters = [
+    query.trim() && `Search: ${query.trim()}`,
+    type !== 'All' && `Type: ${type}`,
+    cashierName !== 'all' && `Cashier: ${cashierName}`,
+    status !== 'all' && `Status: ${status}`,
+  ].filter(Boolean)
+  const reportActions = (
+    <ReportActions
+      disabled={filteredPayments.length === 0}
+      filename={() => reportFilenameFor('GCash-Payments', reportPeriod)}
+      buildReport={() => gcashReport({
+        payments: filteredPayments,
+        rangeLabel: embedded && periodLabel ? periodLabel : reportRangeLabel(reportPeriod),
+        filters: reportFilters,
+      })}
+    />
+  )
+
   async function handleExport() {
     const result = await exportCsv(`gcash-payments-${localDateKey()}.csv`, [
       ['Date', 'Transaction No.', 'Type', 'Cashier', 'Status', 'GCash Amount', 'Reference No.', 'Sale Total', 'Cash Portion'],
@@ -177,6 +201,7 @@ export default function GCashPayments({ embedded = false, sourceReceipts = null,
           <button className="btn btn-outline" onClick={handleExport} disabled={filteredPayments.length === 0}>
             <IconDownload size={16} /> Export
           </button>
+          {reportActions}
         </PageHeader>
       )}
       {embedded && (
@@ -185,9 +210,12 @@ export default function GCashPayments({ embedded = false, sourceReceipts = null,
             <h3>GCash Payments</h3>
             <span className="sub">Direct GCash and split payments with a GCash portion.{periodLabel ? ` Period: ${periodLabel}.` : ''}</span>
           </div>
-          <button className="btn btn-outline" onClick={handleExport} disabled={filteredPayments.length === 0}>
-            <IconDownload size={16} /> Export
-          </button>
+          <div className="row-actions">
+            <button className="btn btn-outline" onClick={handleExport} disabled={filteredPayments.length === 0}>
+              <IconDownload size={16} /> Export
+            </button>
+            {reportActions}
+          </div>
         </div>
       )}
 

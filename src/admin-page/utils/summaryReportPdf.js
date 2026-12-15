@@ -37,6 +37,7 @@ const HELVETICA_BOLD = [
 // Printable ASCII only; accents dropped, everything else becomes "?".
 export function pdfText(value) {
   return String(value ?? '')
+    .replace(/\u20b1/g, 'PHP ')
     .normalize('NFKD')
     .replace(/[̀-ͯ]/g, '')
     .replace(/[^\x20-\x7E]/g, '?')
@@ -62,48 +63,73 @@ export function fitText(value, size, maxWidth, bold = false) {
   return `${text.slice(0, end).trimEnd()}...`
 }
 
-function wrapText(value, size, maxWidth) {
+// A single word wider than the column (a long code with no spaces) is broken
+// across lines instead of running into the next column.
+function breakLongWord(word, size, maxWidth, bold) {
+  const pieces = []
+  let piece = ''
+  for (const char of word) {
+    if (piece && textWidth(piece + char, size, bold) > maxWidth) {
+      pieces.push(piece)
+      piece = char
+    } else {
+      piece += char
+    }
+  }
+  if (piece) pieces.push(piece)
+  return pieces
+}
+
+export function wrapText(value, size, maxWidth, bold = false) {
   const lines = []
   let line = ''
   for (const word of pdfText(value).split(/\s+/).filter(Boolean)) {
-    const next = line ? `${line} ${word}` : word
-    if (line && textWidth(next, size) > maxWidth) {
-      lines.push(line)
-      line = word
-    } else {
-      line = next
+    const pieces = textWidth(word, size, bold) > maxWidth ? breakLongWord(word, size, maxWidth, bold) : [word]
+    for (const piece of pieces) {
+      const next = line ? `${line} ${piece}` : piece
+      if (line && textWidth(next, size, bold) > maxWidth) {
+        lines.push(line)
+        line = piece
+      } else {
+        line = next
+      }
     }
   }
   if (line) lines.push(line)
   return lines
 }
 
-function pdfMoney(value) {
+export function pdfMoney(value) {
   return `PHP ${(Number(value) || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 }
 
 const num = (value) => Number(value.toFixed(2)).toString()
 
 // One page's drawing commands. y is measured from the TOP of the page.
-class PageCanvas {
-  constructor() {
+// A colour is a gray level (0 black .. 1 white) or an [r, g, b] triple (0..1).
+const fillColor = (c) => (Array.isArray(c) ? `${c.join(' ')} rg` : `${c} g`)
+const strokeColor = (c) => (Array.isArray(c) ? `${c.join(' ')} RG` : `${c} G`)
+
+export class PageCanvas {
+  constructor(pageHeight = PAGE_HEIGHT) {
     this.ops = []
+    this.pageHeight = pageHeight
   }
 
-  text(x, y, value, { size = 9, bold = false, align = 'left', gray = 0 } = {}) {
+  text(x, y, value, { size = 9, bold = false, align = 'left', gray = 0, color = null } = {}) {
     const width = textWidth(value, size, bold)
     const left = align === 'right' ? x - width : (align === 'center' ? x - width / 2 : x)
-    this.ops.push(`BT ${gray} g /${bold ? 'F2' : 'F1'} ${size} Tf ${num(left)} ${num(PAGE_HEIGHT - y)} Td (${pdfEscape(value)}) Tj ET`)
+    this.ops.push(`BT ${fillColor(color ?? gray)} /${bold ? 'F2' : 'F1'} ${size} Tf ${num(left)} ${num(this.pageHeight - y)} Td (${pdfEscape(value)}) Tj ET`)
   }
 
   line(x1, y, x2, width = 0.5, gray = 0) {
-    this.ops.push(`${gray} G ${width} w ${num(x1)} ${num(PAGE_HEIGHT - y)} m ${num(x2)} ${num(PAGE_HEIGHT - y)} l S`)
+    this.ops.push(`${strokeColor(gray)} ${width} w ${num(x1)} ${num(this.pageHeight - y)} m ${num(x2)} ${num(this.pageHeight - y)} l S`)
   }
 
   rect(x, y, width, height, { fill = null, stroke = null } = {}) {
-    const box = `${num(x)} ${num(PAGE_HEIGHT - y - height)} ${num(width)} ${num(height)} re`
-    if (fill !== null) this.ops.push(`${fill} g ${box} f`)
-    if (stroke !== null) this.ops.push(`${stroke} G 0.6 w ${box} S`)
+    const box = `${num(x)} ${num(this.pageHeight - y - height)} ${num(width)} ${num(height)} re`
+    if (fill !== null) this.ops.push(`${fillColor(fill)} ${box} f`)
+    if (stroke !== null) this.ops.push(`${strokeColor(stroke)} 0.6 w ${box} S`)
   }
 }
 
@@ -284,8 +310,8 @@ function pdfObject(id, body) {
   return `${id} 0 obj\n${body}\nendobj\n`
 }
 
-export function buildSummaryReportPdf(report) {
-  const contents = layoutSummaryReport(report)
+// Wraps page drawing commands into a complete PDF file.
+export function assemblePdf(contents, pageWidth = PAGE_WIDTH, pageHeight = PAGE_HEIGHT) {
   // 1 catalog, 2 pages, 3 regular font, 4 bold font, then a page + content pair each.
   const objects = [pdfObject(1, '<< /Type /Catalog /Pages 2 0 R >>')]
   const kids = []
@@ -293,7 +319,7 @@ export function buildSummaryReportPdf(report) {
   contents.forEach((content, index) => {
     const pageId = 5 + index * 2
     kids.push(`${pageId} 0 R`)
-    pageObjects.push(pdfObject(pageId, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_WIDTH} ${PAGE_HEIGHT}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${pageId + 1} 0 R >>`))
+    pageObjects.push(pdfObject(pageId, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidth} ${pageHeight}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${pageId + 1} 0 R >>`))
     pageObjects.push(pdfObject(pageId + 1, `<< /Length ${content.length} >>\nstream\n${content}\nendstream`))
   })
   objects.push(pdfObject(2, `<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${kids.length} >>`))
@@ -312,6 +338,10 @@ export function buildSummaryReportPdf(report) {
   for (const offset of offsets) pdf += `${String(offset).padStart(10, '0')} 00000 n \n`
   pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`
   return pdf
+}
+
+export function buildSummaryReportPdf(report) {
+  return assemblePdf(layoutSummaryReport(report))
 }
 
 function tauriInvoke(win = globalThis) {

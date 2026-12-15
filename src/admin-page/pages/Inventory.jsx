@@ -10,6 +10,8 @@ import { useApi } from '../hooks/useApi'
 import { exportCsv, safeFilenamePart } from '../utils/exportCsv'
 import { localDateKey } from '../utils/localDate'
 import { exportLocationKeys, getExportLocation } from '../utils/exportSettings'
+import ReportActions from '../components/ReportActions'
+import { stockHistoryReport } from '../utils/reportBuilders'
 import { buildStockOutText, printStockOutRecords } from '../utils/thermalInventoryPrinter'
 import { normalizeSellingUnits } from '../../utils/sellingUnits'
 import { formatQty, pluralizeUnit, quantizeQty, floorQty, isFractional } from '../../utils/quantity'
@@ -1485,7 +1487,26 @@ export default function Inventory() {
               <span className="sub">Every stock-in, sale, void, and count adjustment for one product, oldest change first shown as a running balance.</span>
             </div>
             {historyProduct && historyMovements.length > 0 && (
-              <button type="button" className="btn btn-outline" onClick={handleExportHistory}>Export CSV</button>
+              <div className="row-actions">
+                <button type="button" className="btn btn-outline" onClick={handleExportHistory}>Export CSV</button>
+                <ReportActions
+                  filename={() => `Stock-History_${safeFilenamePart(historyProduct.name)}_${localDateKey()}.pdf`}
+                  buildReport={() => stockHistoryReport({
+                    product: { name: historyProduct.name, barcode: getProductBarcodes(historyProduct)[0] || historyProduct.barcode || '', unit: historyProduct.unit, qty: historyProduct.qty },
+                    movements: historyMovements.map((movement) => ({
+                      time: movement.createdAt,
+                      type: movementTypeLabel(movement.type),
+                      change: (movementIsDecrease(movement.type) ? -1 : 1) * movement.quantity,
+                      previous: movement.previousQuantity,
+                      next: movement.newQuantity,
+                      reference: [movement.referenceType, movement.referenceId].filter(Boolean).join(' '),
+                      by: movement.userName || '',
+                      notes: movement.notes || '',
+                    })),
+                    filters: historyPage < historyTotalPages ? [`Showing the ${historyMovements.length} newest movements loaded so far`] : [],
+                  })}
+                />
+              </div>
             )}
           </div>
           <div className="panel-body">

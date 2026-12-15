@@ -1,5 +1,8 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import PageHeader from '../components/PageHeader'
+import ReportActions from '../components/ReportActions'
+import { stockSheetReport } from '../utils/reportBuilders'
+import { reportFilenameFor } from '../utils/reportEngine'
 import PageLoader from '../components/PageLoader'
 import ProductModal from '../components/ProductModal'
 import Modal from '../components/Modal'
@@ -392,6 +395,19 @@ export default function ProductManagement() {
         <button className="btn btn-outline" onClick={exportProducts} disabled={exporting}>
           <IconDownload size={16} /> {exporting ? 'Exporting...' : 'Export Products'}
         </button>
+        <ReportActions
+          disabled={filtered.length === 0}
+          filename={() => reportFilenameFor(cat === 'All' ? 'Stock-Sheet' : `Stock-Sheet-${cat}`, {})}
+          buildReport={() => stockSheetReport({
+            products: filtered.map((product) => ({ name: product.name, barcode: getProductBarcodes(product)[0] || product.barcode || '', category: product.category, qty: product.qty, unit: product.unit, price: product.price, status: product.status })),
+            filters: [
+              cat !== 'All' && `Category: ${cat}`,
+              stockFilter !== 'all' && `Stock: ${stockFilter}`,
+              lifecycleFilter !== 'all' && `Status: ${lifecycleFilter}`,
+              query.trim() && `Search: ${query.trim()}`,
+            ].filter(Boolean),
+          })}
+        />
         <button className="btn btn-outline" onClick={() => setCategoryModalOpen(true)}>
           <IconPlus size={16} /> Create Category
         </button>

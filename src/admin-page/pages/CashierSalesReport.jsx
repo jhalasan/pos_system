@@ -3,6 +3,10 @@ import { api, peso } from '../services/api'
 import { exportCsv, safeFilenamePart } from '../utils/exportCsv'
 import { localDateKey } from '../utils/localDate'
 import { exportLocationKeys, getExportLocation } from '../utils/exportSettings'
+import ReportActions from '../components/ReportActions'
+import { salesBreakdownReport } from '../utils/reportBuilders'
+import { reportFilenameFor } from '../utils/reportEngine'
+import { reportRangeLabel } from '../utils/summaryReport'
 import {
   resolveReceiptCategories,
   summarizeByCategory,
@@ -158,6 +162,18 @@ export default function CashierSalesReport({ dateRangeFilter }) {
         </button>
         {rows.length > 0 && (
           <button className="btn btn-outline" onClick={exportReport}>Export CSV</button>
+        )}
+        {rows.length > 0 && (
+          <ReportActions
+            filename={() => reportFilenameFor(`Sales-by-${groupBy === 'category' ? 'Category' : 'Product'}-${safeFilenamePart(selectedCashier === 'all' ? 'All-Cashiers' : selectedCashier)}`, { fromDate: dateRangeFilter.from, toDate: dateRangeFilter.to })}
+            buildReport={() => salesBreakdownReport({
+              kind: groupBy === 'category' ? 'category' : 'product',
+              rows,
+              cashierLabel: selectedCashier === 'all' ? 'All cashiers' : selectedCashier,
+              rangeLabel: reportRangeLabel({ fromDate: dateRangeFilter.from, toDate: dateRangeFilter.to }),
+              filters: [selectedCategory !== 'all' && `Category: ${selectedCategory}`, selectedProduct !== 'all' && `Product: ${selectedProduct}`].filter(Boolean),
+            })}
+          />
         )}
       </div>
 

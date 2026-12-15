@@ -11,6 +11,9 @@ import { computeAuditLogWindow } from '../utils/auditLogWindow'
 import { loadRetainedCompletedSales } from '../../cashier-pos/utils/cashSales'
 import { exportCsv } from '../utils/exportCsv'
 import { exportLocationKeys, getExportLocation } from '../utils/exportSettings'
+import ReportActions from '../components/ReportActions'
+import { auditLogReport, cashCountsReport, cashReconciliationReport } from '../utils/reportBuilders'
+import { reportFilenameFor } from '../utils/reportEngine'
 import { currentAdminUser } from '../auth'
 import { buildShiftCloseReceiptText } from '../../cashier-pos/services/receiptPrinter'
 import { localDateKey } from '../utils/localDate'
@@ -699,6 +702,47 @@ export default function Audit() {
         <button className="btn btn-outline" onClick={exportAudit} disabled={filteredAuditRows.length === 0}>
           <IconDownload size={16} /> Export
         </button>
+        {subTab === 'summary' && (
+          <ReportActions
+            disabled={filteredAuditRows.length === 0}
+            filename={() => reportFilenameFor('Cash-Reconciliation', { fromDate, toDate })}
+            buildReport={() => cashReconciliationReport({
+              rows: filteredAuditRows.map((row) => ({
+                cashier: row.cashierName, beginning: row.cashBeginning, cashSales: row.cashSales, cashIn: row.cashIn, cashOut: row.cashOut,
+                expected: row.expectedCashEnding, actual: row.actualCashEnding, variance: row.variance, status: row.status.text,
+                method: row.isAdminOverride ? 'Admin Override' : (row.hasManualAudit ? countMethodLabel(row.countMode, false) : 'Not counted'),
+                flags: row.flags,
+              })),
+              rangeLabel: selectedDateLabel,
+              filters: search ? [`Search: ${query.trim()}`] : [],
+            })}
+          />
+        )}
+        {subTab === 'cash-counts' && (
+          <ReportActions
+            disabled={filteredCashCountRows.length === 0}
+            filename={() => reportFilenameFor('Cash-Count-Register', { fromDate, toDate })}
+            buildReport={() => cashCountsReport({
+              rows: filteredCashCountRows.map((row) => ({
+                time: row.time, cashier: row.cashierName, type: row.action, device: row.device, expected: row.expected, actual: row.actual,
+                variance: row.variance, method: row.isAdminOverride ? 'Admin Override' : row.countMethod, breakdown: row.breakdown,
+              })),
+              rangeLabel: selectedDateLabel,
+              filters: search ? [`Search: ${query.trim()}`] : [],
+            })}
+          />
+        )}
+        {subTab === 'logs' && (
+          <ReportActions
+            disabled={filteredAuditLogRows.length === 0}
+            filename={() => reportFilenameFor('Audit-Log', { fromDate: logFromDate, toDate: logToDate })}
+            buildReport={() => auditLogReport({
+              rows: filteredAuditLogRows.map((log) => ({ time: log.time, cashier: log.cashierName, action: log.action, device: log.device, amount: log.amount, detail: log.detail })),
+              rangeLabel: selectedLogDateLabel,
+              filters: [logAction !== 'all' && `Action: ${logAction}`, logSearch && `Search: ${logQuery.trim()}`].filter(Boolean),
+            })}
+          />
+        )}
       </PageHeader>
       {toast && <div className="toast"><IconDownload size={15} /> {toast}</div>}
 

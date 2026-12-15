@@ -15,6 +15,10 @@ import { localDateKey } from '../utils/localDate'
 import { resolveReceiptCategories, summarizeSalesByProduct, summarizeByCategory } from '../utils/receiptSalesUtils'
 import { buildSummaryReportHtml, printHtmlDocument, reportFilename, reportRangeLabel } from '../utils/summaryReport'
 import { buildSummaryReportPdf, savePdfFile } from '../utils/summaryReportPdf'
+import ReportActions from '../components/ReportActions'
+import { paymentBreakdown } from '../utils/receiptPayments'
+import { reportFilenameFor } from '../utils/reportEngine'
+import { transactionsReport } from '../utils/reportBuilders'
 import { DATE_RANGE_OPTIONS, resolveDateRange as filterDates } from '../utils/dateRanges'
 import { FOCUS_REFRESH_MIN_AGE_MS, shouldRefreshNow } from '../utils/refreshPolicy'
 
@@ -67,22 +71,6 @@ function itemCountDisplay(receipt) {
   const counted = items.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0)
   if (receipt.missingItems) return 'Untracked'
   return counted > 0 ? counted : '-'
-}
-
-function paymentBreakdown(receipt) {
-  const method = String(receipt.paymentMethod || '').toLowerCase()
-  const splitCash = Number(receipt.splitPayments?.cash) || 0
-  const splitGcash = Number(receipt.splitPayments?.gcash) || 0
-  const total = Number(receipt.totalAmount) || 0
-  const cash = method === 'split' ? splitCash : (method === 'cash' ? Number(receipt.cashAmount || total) || 0 : 0)
-  const gcash = method === 'split' ? splitGcash : (method === 'gcash' ? Number(receipt.gcashAmount || total) || 0 : 0)
-  return {
-    cash,
-    gcash,
-    cashSubtotal: cash,
-    gcashSubtotal: gcash,
-    total,
-  }
 }
 
 export default function TransactionLogs() {
@@ -488,6 +476,17 @@ export default function TransactionLogs() {
         <button className="btn btn-outline" onClick={() => refreshReceipts({ showProgress: true })} disabled={refreshing}>
           {refreshing ? 'Refreshing...' : 'Refresh'}
         </button>
+        {subTab === 'transactions' && (
+          <ReportActions
+            disabled={filteredReceipts.length === 0}
+            filename={() => reportFilenameFor('Transaction-Register', filterDates(dateRange, customFrom, customTo))}
+            buildReport={() => transactionsReport({
+              receipts: sortedReceipts,
+              rangeLabel: reportRangeLabel(filterDates(dateRange, customFrom, customTo)),
+              filters: filterChips.map((chip) => chip.label).filter((label) => !label.startsWith('Date:')),
+            })}
+          />
+        )}
         <button className="btn btn-outline" onClick={handleExportTransactions} disabled={filteredReceipts.length === 0}>
           <IconDownload size={16} /> Export Sheet
         </button>
@@ -535,7 +534,7 @@ export default function TransactionLogs() {
       </div>
 
       {subTab === 'gcash' ? (
-        <GCashPayments embedded sourceReceipts={receipts} periodLabel={reportRangeLabel(filterDates(dateRange, customFrom, customTo))} />
+        <GCashPayments embedded sourceReceipts={receipts} periodLabel={reportRangeLabel(filterDates(dateRange, customFrom, customTo))} periodRange={filterDates(dateRange, customFrom, customTo)} />
       ) : ['products', 'categories'].includes(subTab) ? (
         <div className="card">
           <div className="panel-head"><div><h3>{subTab === 'products' ? 'Product' : 'Category'} Sales Summary</h3><span className="sub">Quantity and revenue for {reportRangeLabel(filterDates(dateRange, customFrom, customTo))}, from the current transaction filters.</span></div>

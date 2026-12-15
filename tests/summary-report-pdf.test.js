@@ -69,7 +69,7 @@ test('the category report has a share column and no product column', () => {
 test('text that would break the file is made safe', () => {
   const pdf = buildSummaryReportPdf(report([{ product: 'Ba\u00f1o (large) \\ \u20b1 \u4e2d', category: 'Caf\u00e9', quantity: 1, revenue: 5 }]))
   assertValidPdf(pdf)
-  assert.match(pdf, /\(Bano \\\(large\\\) \\\\ \? \?\) Tj/)
+  assert.match(pdf, /\(Bano \\\(large\\\) \\\\ PHP  \?\) Tj/)
   assert.match(pdf, /\(Subtotal, Cafe\) Tj/)
   assert.equal(pdfText('\u00d1and\u00fa'), 'Nandu')
 })
@@ -92,6 +92,16 @@ test('a long product name is shortened to its column instead of running into the
 test('text widths use the real Helvetica metrics (these are the published widths)', () => {
   assert.equal(Math.round(textWidth('Hello', 10) * 100) / 100, 22.78) // 722+556+222+222+556
   assert.equal(Math.round(textWidth('Hello', 10, true) * 100) / 100, 24.45) // bold: 722+556+278+278+611
+})
+
+test('a long code with no spaces is broken across lines instead of overflowing its column', async () => {
+  const { wrapText } = await import('../src/admin-page/utils/summaryReportPdf.js')
+  const code = 'sale:2026121405073100100:line-1234567890abcdef'
+  const lines = wrapText(code, 8.5, 60)
+  assert.ok(lines.length >= 3, `lines ${lines.length}`)
+  for (const line of lines) assert.ok(textWidth(line, 8.5) <= 60, `"${line}" too wide`)
+  assert.equal(lines.join(''), code, 'nothing lost')
+  assert.deepEqual(wrapText('two short words', 8.5, 200), ['two short words'])
 })
 
 test('filters are listed, and a product filter explains itself', () => {
