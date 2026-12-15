@@ -69,7 +69,7 @@ function gcashPaymentFromReceipt(receipt) {
   }
 }
 
-export default function GCashPayments({ embedded = false, sourceReceipts = null }) {
+export default function GCashPayments({ embedded = false, sourceReceipts = null, periodLabel = '' }) {
   const apiResult = useApi(api.gcashPayments, [])
   const payments = sourceReceipts
     ? sourceReceipts.map(gcashPaymentFromReceipt).filter(Boolean)
@@ -183,7 +183,7 @@ export default function GCashPayments({ embedded = false, sourceReceipts = null 
         <div className="panel-head" style={{ marginBottom: 16 }}>
           <div>
             <h3>GCash Payments</h3>
-            <span className="sub">Direct GCash and split payments with a GCash portion.</span>
+            <span className="sub">Direct GCash and split payments with a GCash portion.{periodLabel ? ` Period: ${periodLabel}.` : ''}</span>
           </div>
           <button className="btn btn-outline" onClick={handleExport} disabled={filteredPayments.length === 0}>
             <IconDownload size={16} /> Export
@@ -215,7 +215,10 @@ export default function GCashPayments({ embedded = false, sourceReceipts = null 
                 onChange={(event) => setQuery(event.target.value)}
               />
             </div>
-            <label className="field">
+            {/* Embedded in Transaction Logs, the period comes from the selector
+                at the top of that page; its own copy here could only narrow
+                what that page had already loaded. */}
+            {!embedded && <label className="field">
               <span>Date Range</span>
               <select className="select" value={dateRange} onChange={(event) => setDateRange(event.target.value)}>
                 <option value="all">All dates</option>
@@ -224,7 +227,7 @@ export default function GCashPayments({ embedded = false, sourceReceipts = null 
                 <option value="month">This month</option>
                 <option value="custom">Custom range</option>
               </select>
-            </label>
+            </label>}
             <label className="field">
               <span>Payment Type</span>
               <select className="select" value={type} onChange={(event) => setType(event.target.value)}>
@@ -248,7 +251,7 @@ export default function GCashPayments({ embedded = false, sourceReceipts = null 
                 <option value="voided">Voided</option>
               </select>
             </label>
-            {dateRange === 'custom' && (
+            {!embedded && dateRange === 'custom' && (
               <>
                 <label className="field">
                   <span>From</span>

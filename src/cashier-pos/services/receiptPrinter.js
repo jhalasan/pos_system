@@ -3,8 +3,8 @@ import { formatQty, roundMoney } from '../../utils/quantity'
 const RECEIPT_WIDTH = 32
 const DEFAULT_COPY_COUNT = 1
 const RECEIPT_SETTINGS_KEY = 'nexa_receipt_print_settings'
-const STORE_NAME = 'ARJOV CONSUMER GOODS TRADING'
-const STORE_ADDRESS_LINES = [
+export const STORE_NAME = 'ARJOV CONSUMER GOODS TRADING'
+export const STORE_ADDRESS_LINES = [
   'Aparente Street Ext.',
   'Purok Malakas Brgy. San Isidro',
   'General Santos City',

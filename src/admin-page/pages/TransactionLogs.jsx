@@ -8,29 +8,17 @@ import { api, peso } from '../services/api'
 import { useApi } from '../hooks/useApi'
 import { exportCsv, safeFilenamePart } from '../utils/exportCsv'
 import { exportLocationKeys, getExportLocation } from '../utils/exportSettings'
-import { printCompletedReceipt, printReceiptPdf } from '../../cashier-pos/services/receiptPrinter'
+import { printCompletedReceipt, printReceiptPdf, STORE_NAME, STORE_ADDRESS_LINES } from '../../cashier-pos/services/receiptPrinter'
 import GCashPayments from './GCashPayments'
 import { sortTransactionRecords } from '../utils/transactionLogUtils'
 import { localDateKey } from '../utils/localDate'
 import { resolveReceiptCategories, summarizeSalesByProduct, summarizeByCategory } from '../utils/receiptSalesUtils'
+import { buildSummaryReportHtml, printHtmlDocument, reportRangeLabel } from '../utils/summaryReport'
+import { DATE_RANGE_OPTIONS, resolveDateRange as filterDates } from '../utils/dateRanges'
+import { FOCUS_REFRESH_MIN_AGE_MS, shouldRefreshNow } from '../utils/refreshPolicy'
 
 const PAGE_SIZE = 10
 const PRESETS_KEY = 'nexa_transaction_log_presets'
-
-function todayDate() {
-  return localDateKey()
-}
-
-function monthStartDate() {
-  const now = new Date()
-  return localDateKey(new Date(now.getFullYear(), now.getMonth(), 1))
-}
-
-function lastDaysDate(days) {
-  const date = new Date()
-  date.setDate(date.getDate() - days)
-  return localDateKey(date)
-}
 
 function formatDate(value) {
   if (!value) return '-'
@@ -45,14 +33,6 @@ function formatDate(value) {
 
 function normalizedStatus(record) {
   return String(record.rawStatus || record.status || 'completed').toLowerCase()
-}
-
-function filterDates(range, customFrom, customTo) {
-  if (range === 'today') return { fromDate: todayDate(), toDate: todayDate() }
-  if (range === '7days') return { fromDate: lastDaysDate(6), toDate: todayDate() }
-  if (range === 'month') return { fromDate: monthStartDate(), toDate: todayDate() }
-  if (range === 'custom') return { fromDate: customFrom, toDate: customTo }
-  return { fromDate: '', toDate: '' }
 }
 
 function receiptPayment(record) {
@@ -119,9 +99,18 @@ export default function TransactionLogs() {
   const [dateRange, setDateRange] = useState('month')
   const [customFrom, setCustomFrom] = useState('')
   const [customTo, setCustomTo] = useState('')
-  const loadReceipts = useCallback(() => {
+  const lastLoadedAtRef = useRef(0)
+  const loadInFlightRef = useRef(false)
+  const loadReceipts = useCallback(async () => {
     const { fromDate, toDate } = filterDates(dateRange, customFrom, customTo)
-    return api.receipts({ fromDate, toDate })
+    loadInFlightRef.current = true
+    try {
+      const loaded = await api.receipts({ fromDate, toDate })
+      lastLoadedAtRef.current = Date.now()
+      return loaded
+    } finally {
+      loadInFlightRef.current = false
+    }
   }, [dateRange, customFrom, customTo])
   const { data: receipts, setData: setReceipts, loading, error } = useApi(loadReceipts, [])
   const [cashierName, setCashierName] = useState('all')
@@ -165,12 +154,18 @@ export default function TransactionLogs() {
   // fully intact. Scoping this to the same selected date range as
   // loadReceipts keeps the refresh well under any filter-length limit, same
   // as every other unbounded-fetch fix already applied to this page.
-  const refreshReceipts = useCallback(async ({ showProgress = false } = {}) => {
+  // showProgress is the Refresh button: it always reloads. Background
+  // triggers pass minAgeMs and never start a second load over a running one.
+  const refreshReceipts = useCallback(async ({ showProgress = false, minAgeMs = 0 } = {}) => {
+    if (!showProgress && !shouldRefreshNow({ lastLoadedAt: lastLoadedAtRef.current, inFlight: loadInFlightRef.current, minAgeMs })) return
     if (showProgress) setRefreshing(true)
+    loadInFlightRef.current = true
     try {
       const { fromDate, toDate } = filterDates(dateRange, customFrom, customTo)
       setReceipts(await api.receipts({ fromDate, toDate }))
+      lastLoadedAtRef.current = Date.now()
     } finally {
+      loadInFlightRef.current = false
       if (showProgress) setRefreshing(false)
     }
   }, [setReceipts, dateRange, customFrom, customTo])
@@ -192,9 +187,9 @@ export default function TransactionLogs() {
     const handleSyncStatus = (event) => {
       if (['succeeded', 'failed'].includes(event.detail?.state)) void refreshReceipts()
     }
-    const handleFocus = () => void refreshReceipts()
+    const handleFocus = () => void refreshReceipts({ minAgeMs: FOCUS_REFRESH_MIN_AGE_MS })
     const handleVisibility = () => {
-      if (document.visibilityState === 'visible') void refreshReceipts()
+      if (document.visibilityState === 'visible') void refreshReceipts({ minAgeMs: FOCUS_REFRESH_MIN_AGE_MS })
     }
 
     globalThis.addEventListener?.('nexa-sync-status', handleSyncStatus)
@@ -300,7 +295,7 @@ export default function TransactionLogs() {
   const categorySummary = useMemo(() => summarizeByCategory(productSummary), [productSummary])
   const filterChips = [
     query && { label: `Search: ${query}`, clear: () => setQuery('') },
-    dateRange !== 'all' && { label: `Date: ${dateRange}`, clear: () => setDateRange('all') },
+    dateRange !== 'all' && { label: `Date: ${reportRangeLabel(filterDates(dateRange, customFrom, customTo))}`, clear: () => setDateRange('all') },
     categoryFilter !== 'all' && { label: `Category: ${categoryFilter}`, clear: () => setCategoryFilter('all') },
     productFilter !== 'all' && { label: `Product: ${productFilter}`, clear: () => setProductFilter('all') },
     customerNameFilter && { label: `Customer: ${customerNameFilter}`, clear: () => setCustomerNameFilter('') },
@@ -373,6 +368,25 @@ export default function TransactionLogs() {
       window.setTimeout(() => setToast(''), 2400)
     } catch (err) {
       setToast((typeof err === 'string' ? err : err.message) || 'Unable to download receipt PDF.')
+      window.setTimeout(() => setToast(''), 3200)
+    }
+  }
+
+  function handlePrintSummary() {
+    try {
+      printHtmlDocument(buildSummaryReportHtml({
+        kind: subTab,
+        rows: subTab === 'products' ? productSummary : categorySummary,
+        storeName: STORE_NAME,
+        storeAddress: STORE_ADDRESS_LINES,
+        rangeLabel: reportRangeLabel(filterDates(dateRange, customFrom, customTo)),
+        // The period has its own line on the report.
+        filters: filterChips.map((chip) => chip.label).filter((label) => !label.startsWith('Date:')),
+        salesCount: settledReceipts.length,
+        salesTotal: totalAmount,
+      }))
+    } catch (err) {
+      setToast(err.message || 'Unable to print the summary.')
       window.setTimeout(() => setToast(''), 3200)
     }
   }
@@ -457,6 +471,25 @@ export default function TransactionLogs() {
         </button>
       </PageHeader>
 
+      {/* One period for every tab below. It used to live only inside the
+          Transactions filters, so the GCash and summary tabs silently showed
+          just whatever that tab had loaded ("This month"). */}
+      <div className="card analytics-filter-card" style={{ marginBottom: 14 }}>
+        <div className="toolbar" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
+          <strong>Period</strong>
+          <select className="select" style={{ width: 180 }} value={dateRange} onChange={(event) => setDateRange(event.target.value)} aria-label="Period for all tabs">
+            {DATE_RANGE_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+          {dateRange === 'custom' && (
+            <>
+              <input className="input" style={{ width: 170 }} type="date" value={customFrom} onChange={(event) => setCustomFrom(event.target.value)} aria-label="From date" />
+              <input className="input" style={{ width: 170 }} type="date" value={customTo} onChange={(event) => setCustomTo(event.target.value)} aria-label="To date" />
+            </>
+          )}
+          <span className="analytics-filter-summary">Showing {reportRangeLabel(filterDates(dateRange, customFrom, customTo))} · applies to all tabs below</span>
+        </div>
+      </div>
+
       <div className="scan-mode-row analytics-tabs">
         <button
           type="button"
@@ -477,10 +510,14 @@ export default function TransactionLogs() {
       </div>
 
       {subTab === 'gcash' ? (
-        <GCashPayments embedded sourceReceipts={receipts} />
+        <GCashPayments embedded sourceReceipts={receipts} periodLabel={reportRangeLabel(filterDates(dateRange, customFrom, customTo))} />
       ) : ['products', 'categories'].includes(subTab) ? (
         <div className="card">
-          <div className="panel-head"><div><h3>{subTab === 'products' ? 'Product' : 'Category'} Sales Summary</h3><span className="sub">Quantity and revenue from the current transaction filters.</span></div></div>
+          <div className="panel-head"><div><h3>{subTab === 'products' ? 'Product' : 'Category'} Sales Summary</h3><span className="sub">Quantity and revenue for {reportRangeLabel(filterDates(dateRange, customFrom, customTo))}, from the current transaction filters.</span></div>
+            <button type="button" className="btn btn-primary" onClick={handlePrintSummary} disabled={productSummary.length === 0}>
+              <IconPrint size={16} /> Print
+            </button>
+          </div>
           <div className="table-wrap"><table className="data"><thead><tr>{subTab === 'products' && <th>Product</th>}<th>Category</th><th>Quantity Sold</th><th>Revenue</th></tr></thead><tbody>
             {(subTab === 'products' ? productSummary : categorySummary).map((row) => <tr key={`${row.category}-${row.product || ''}`}>{subTab === 'products' && <td>{row.product}</td>}<td>{row.category}</td><td>{row.quantity}</td><td>{peso(row.revenue)}</td></tr>)}
           </tbody></table></div>
@@ -528,16 +565,6 @@ export default function TransactionLogs() {
                 />
               </div>
             </div>
-            <label className="field">
-              <span>Date Range</span>
-              <select className="select" value={dateRange} onChange={(event) => setDateRange(event.target.value)}>
-                <option value="all">All dates</option>
-                <option value="today">Today</option>
-                <option value="7days">Last 7 days</option>
-                <option value="month">This month</option>
-                <option value="custom">Custom range</option>
-              </select>
-            </label>
             {showAdvanced && <label className="field">
               <span>Cashier Name</span>
               <select className="select" value={cashierName} onChange={(event) => setCashierName(event.target.value)}>
@@ -590,18 +617,6 @@ export default function TransactionLogs() {
               </select>
             </label>
             </>}
-            {dateRange === 'custom' && (
-              <>
-                <label className="field">
-                  <span>From</span>
-                  <input className="input" type="date" value={customFrom} onChange={(event) => setCustomFrom(event.target.value)} />
-                </label>
-                <label className="field">
-                  <span>To</span>
-                  <input className="input" type="date" value={customTo} onChange={(event) => setCustomTo(event.target.value)} />
-                </label>
-              </>
-            )}
             <div className="field span-2 filter-preset-toolbar">
               <span>Saved Filters</span>
               <div className="row-actions">
@@ -818,9 +833,9 @@ export default function TransactionLogs() {
         </Modal>
       )}
 
-      {toast && <div className="toast"><IconPrint size={15} /> {toast}</div>}
       </>
       )}
+      {toast && <div className="toast"><IconPrint size={15} /> {toast}</div>}
     </>
   )
 }
