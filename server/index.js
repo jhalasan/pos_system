@@ -1416,13 +1416,26 @@ app.get('/api/cashier/sales', asyncRoute(async (req, res) => {
   res.json(history)
 }))
 
-app.get('/api/receipts', asyncRoute(async (req, res) => {
-  const q = String(req.query?.q || '').trim().toLowerCase()
-  const cashierName = String(req.query?.cashierName || '').trim().toLowerCase()
-  const status = String(req.query?.status || 'all').trim().toLowerCase()
-  const action = String(req.query?.action || 'all').trim().toLowerCase()
-  const fromDate = String(req.query?.fromDate || '').trim()
-  const toDate = String(req.query?.toDate || '').trim()
+// A Vercel function can send back at most about 4.5 MB per request. One month
+// of this store's receipts is over 5 MB of JSON (5.4 MB for Dec 1-15) and a
+// whole month is double that, so asking for them in a single response made
+// Transaction Logs fail with "Unable to load transactions". With a `page`
+// query the same data comes back a page at a time (about 1 KB per receipt, so
+// a default page is roughly 0.4 MB); without one the response is the plain
+// array it always was.
+const RECEIPTS_DEFAULT_PAGE_SIZE = 400
+const RECEIPTS_MAX_PAGE_SIZE = 500
+
+async function loadReceipts(query = {}) {
+  const q = String(query?.q || '').trim().toLowerCase()
+  const cashierName = String(query?.cashierName || '').trim().toLowerCase()
+  const status = String(query?.status || 'all').trim().toLowerCase()
+  const action = String(query?.action || 'all').trim().toLowerCase()
+  const fromDate = String(query?.fromDate || '').trim()
+  const toDate = String(query?.toDate || '').trim()
+  const page = Number.parseInt(query?.page, 10)
+  const paged = Number.isInteger(page) && page >= 1
+  const perPage = Math.min(RECEIPTS_MAX_PAGE_SIZE, Math.max(50, Number.parseInt(query?.perPage, 10) || RECEIPTS_DEFAULT_PAGE_SIZE))
 
   const fromTime = phDateStringToUtcMillis(fromDate, false)
   const toTime = phDateStringToUtcMillis(toDate, true)
@@ -1432,13 +1445,30 @@ app.get('/api/receipts', asyncRoute(async (req, res) => {
     { includeMissing: false },
   )
 
-  const sales = await (await pbCollection('sales')).getFullList({
-    sort: '-created_at,-created',
-    expand: 'cashier_id',
-    fields: RECEIPT_SALE_FIELDS,
-    perPage: 500,
-    ...(receiptsDateFilter ? { filter: receiptsDateFilter } : {}),
-  })
+  let sales
+  let pageInfo = null
+  if (paged) {
+    // -id breaks ties so two sales stamped the same instant never swap places
+    // between pages. The total is only counted on request (skipTotal=1 on the
+    // pages after the first) because counting is real work on every page.
+    const result = await (await pbCollection('sales')).getList(page, perPage, {
+      sort: '-created_at,-created,-id',
+      expand: 'cashier_id',
+      fields: RECEIPT_SALE_FIELDS,
+      skipTotal: String(query?.skipTotal || '') === '1',
+      ...(receiptsDateFilter ? { filter: receiptsDateFilter } : {}),
+    })
+    sales = result.items
+    pageInfo = { page, perPage, totalItems: result.totalItems, totalPages: result.totalPages }
+  } else {
+    sales = await (await pbCollection('sales')).getFullList({
+      sort: '-created_at,-created',
+      expand: 'cashier_id',
+      fields: RECEIPT_SALE_FIELDS,
+      perPage: 500,
+      ...(receiptsDateFilter ? { filter: receiptsDateFilter } : {}),
+    })
+  }
   // Chunked instead of one giant OR-filter across every sale id -- see
   // fetchByIdChunks' comment for the live incident this avoids (a wide
   // enough date range here hits the identical filter-length failure that
@@ -1449,7 +1479,7 @@ app.get('/api/receipts', asyncRoute(async (req, res) => {
 
   const records = sales.map((sale) => receiptRecordFromSale(sale, itemsBySaleId.get(sale.id) || []))
 
-  res.json(records.filter((record) => {
+  const matching = records.filter((record) => {
     const createdTime = new Date(record.createdAt).getTime()
     const queryMatches = !q || [
       record.transactionNo,
@@ -1466,7 +1496,12 @@ app.get('/api/receipts', asyncRoute(async (req, res) => {
       || (action === 'voided' && record.rawStatus === 'voided')
     const dateMatches = (!fromTime || createdTime >= fromTime) && (!toTime || createdTime <= toTime)
     return queryMatches && cashierMatches && statusMatches && actionMatches && dateMatches
-  }))
+  })
+  return pageInfo ? { ...pageInfo, items: matching } : matching
+}
+
+app.get('/api/receipts', asyncRoute(async (req, res) => {
+  res.json(await loadReceipts(req.query))
 }))
 
 app.get('/api/cashier/next-transaction-number', asyncRoute(async (_req, res) => {
@@ -2601,6 +2636,7 @@ export {
   app,
   RECEIPT_ITEM_FIELDS,
   RECEIPT_SALE_FIELDS,
+  loadReceipts,
   buildCreatedAtRangeFilter,
   buildSalesMetrics,
   dateKey,

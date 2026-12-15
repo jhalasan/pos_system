@@ -1,5 +1,6 @@
 import { desktopAdminApi } from './desktopApi'
 import { buildActivityLogQuery } from '../../utils/activityLogRange'
+import { fetchAllReceiptPages } from '../utils/pagedReceipts'
 
 const API_URL = import.meta.env.VITE_API_URL || '/api'
 // Prefer the compile-time target, but also recognize the native runtime. This
@@ -160,7 +161,12 @@ const webApi = {
         params.set(key, value)
       }
     }
-    return request(`/receipts${params.toString() ? `?${params}` : ''}`)
+    return fetchAllReceiptPages((page, skipTotal) => {
+      const pageParams = new URLSearchParams(params)
+      pageParams.set('page', String(page))
+      if (skipTotal) pageParams.set('skipTotal', '1')
+      return request(`/receipts?${pageParams}`)
+    })
   },
   gcashPayments: () => request('/gcash-payments'),
   createCashier: (data) => request('/cashiers', { method: 'POST', body: cashierBody(data) }),
